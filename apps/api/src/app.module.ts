@@ -9,6 +9,7 @@ import { AllExceptionsFilter } from './common/filters/all-exceptions.filter';
 import { AppConfigModule } from './config/app-config.module';
 import { AppConfigService } from './config/app-config.service';
 import { HealthModule } from './health/health.module';
+import { MetricsModule } from './metrics/metrics.module';
 import { MongoThrottlerStorage } from './rate-limit/mongo-throttler.storage';
 import { CREDENTIALS_THROTTLER, SESSION_THROTTLER } from './rate-limit/throttlers';
 import { RateLimitModule } from './rate-limit/rate-limit.module';
@@ -19,6 +20,7 @@ const REQUEST_ID_PATTERN = /^[\w.-]{1,64}$/;
 @Module({
   imports: [
     AppConfigModule,
+    MetricsModule,
     LoggerModule.forRootAsync({
       inject: [AppConfigService],
       useFactory: (config: AppConfigService) => ({

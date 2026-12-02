@@ -29,8 +29,9 @@ services:
       # Required, no default: a secret printed in this file would let anyone forge sessions.
       JWT_ACCESS_SECRET: ${JWT_ACCESS_SECRET:?Set JWT_ACCESS_SECRET in .env (see .env.example)}
       CORS_ORIGIN: ${CORS_ORIGIN:-http://localhost:8080}
-      # Plain HTTP locally; docker-compose.tls.yml turns it on.
-      COOKIE_SECURE: ${COOKIE_SECURE:-false}
+      # Secure (HTTPS-only) cookies unless .env opts out: .env.example sets false for plain-HTTP
+      # local runs, so a deployment without that line stays secure. docker-compose.tls.yml forces true.
+      COOKIE_SECURE: ${COOKIE_SECURE:-true}
       # The API trusts X-Forwarded-For from one proxy hop (nginx) for rate limiting. That is only
       # safe while nginx is the sole way in, so the API port is NOT published to the host:
       # a direct client could otherwise send any X-Forwarded-For and dodge the rate limit.
@@ -40,10 +41,18 @@ services:
       SIGNIN_LOCKOUT_MAX_FAILURES: ${SIGNIN_LOCKOUT_MAX_FAILURES:-10}
       BREACHED_PASSWORD_CHECK: ${BREACHED_PASSWORD_CHECK:-true}
       LOG_LEVEL: ${LOG_LEVEL:-info}
-      # API docs are off in production unless enabled (.env.example enables them locally).
+      # API docs are off unless enabled in .env (they would be public).
       SWAGGER_ENABLED: ${SWAGGER_ENABLED:-false}
+      # Prometheus metrics on a private port: scrape http://api:9464/metrics from this network.
+      # nginx proxies only /api to port 3000, so metrics are never reachable from outside.
+      METRICS_PORT: 9464
+      # Error tracking: set SENTRY_DSN in .env to send unhandled API errors to Sentry.
+      SENTRY_DSN: ${SENTRY_DSN:-}
+      SENTRY_ENVIRONMENT: ${SENTRY_ENVIRONMENT:-}
+      SENTRY_RELEASE: ${SENTRY_RELEASE:-}
     expose:
       - '3000'
+      - '9464'
 
   web:
     build:

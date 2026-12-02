@@ -2,6 +2,7 @@ import { Injectable, Logger } from '@nestjs/common';
 import { InjectModel } from '@nestjs/mongoose';
 import { Model, Types } from 'mongoose';
 import { AppConfigService } from '../config/app-config.service';
+import { MetricsService } from '../metrics/metrics.service';
 import { AuditEvent, AuditEventType } from './audit-event.schema';
 
 export interface AuditEntry {
@@ -22,13 +23,16 @@ export class AuditService {
   constructor(
     @InjectModel(AuditEvent.name) private readonly model: Model<AuditEvent>,
     private readonly config: AppConfigService,
+    private readonly metrics: MetricsService,
   ) {}
 
   /**
-   * Records an event. Never throws: losing an audit entry must not fail a sign-in. A failure to
-   * write is logged as an error so it can be alerted on.
+   * Records an event and counts it in the auth_events_total metric. Never throws: losing an audit
+   * entry must not fail a sign-in. A failure to write is logged as an error so it can be alerted on.
    */
   async record(entry: AuditEntry): Promise<void> {
+    // Counted even if the write below fails, so alerts on e.g. lockouts keep working.
+    this.metrics.recordAuthEvent(entry.type);
     try {
       await this.model.create({
         ...entry,

@@ -1,4 +1,4 @@
-import { validateEnv } from './env.schema';
+import { productionWarnings, validateEnv } from './env.schema';
 
 const base = {
   MONGODB_URI: 'mongodb://localhost:27017/test',
@@ -69,7 +69,48 @@ describe('validateEnv', () => {
     [{ SIGNIN_LOCKOUT_MAX_FAILURES: '0' }, 'SIGNIN_LOCKOUT_MAX_FAILURES'],
     [{ BREACHED_PASSWORD_API_URL: 'not a url' }, 'BREACHED_PASSWORD_API_URL'],
     [{ REFRESH_TOKEN_TTL_DAYS: '14', SESSION_MAX_LIFETIME_DAYS: '7' }, 'SESSION_MAX_LIFETIME_DAYS'],
+    [{ METRICS_PORT: '3000' }, 'METRICS_PORT'],
+    [{ SENTRY_DSN: 'not a url' }, 'SENTRY_DSN'],
   ])('refuses to boot with invalid config %p', (override, variable) => {
     expect(() => validateEnv({ ...base, ...override })).toThrow(variable);
+  });
+});
+
+describe('observability settings', () => {
+  it('serves metrics on a private port by default, with error tracking off', () => {
+    const env = validateEnv(base);
+    expect(env).toMatchObject({ METRICS_ENABLED: true, METRICS_PORT: 9464 });
+    expect(env.SENTRY_DSN).toBeUndefined();
+  });
+
+  it('treats an empty SENTRY_DSN (as docker compose passes an unset variable) as unset', () => {
+    expect(validateEnv({ ...base, SENTRY_DSN: '' }).SENTRY_DSN).toBeUndefined();
+  });
+
+  it('allows the metrics port to equal PORT only when metrics are off', () => {
+    expect(() =>
+      validateEnv({ ...base, METRICS_ENABLED: 'false', METRICS_PORT: '3000' }),
+    ).not.toThrow();
+  });
+});
+
+describe('productionWarnings', () => {
+  const production = { ...base, NODE_ENV: 'production' };
+
+  it('is silent for a safe production config', () => {
+    expect(productionWarnings(validateEnv(production))).toEqual([]);
+  });
+
+  it('warns about insecure cookies and public API docs in production', () => {
+    const warnings = productionWarnings(
+      validateEnv({ ...production, COOKIE_SECURE: 'false', SWAGGER_ENABLED: 'true' }),
+    );
+    expect(warnings).toHaveLength(2);
+    expect(warnings.join()).toMatch(/COOKIE_SECURE/);
+    expect(warnings.join()).toMatch(/SWAGGER_ENABLED/);
+  });
+
+  it('never warns outside production', () => {
+    expect(productionWarnings(validateEnv({ ...base, COOKIE_SECURE: 'false' }))).toEqual([]);
   });
 });

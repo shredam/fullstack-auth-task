@@ -6,6 +6,10 @@ const booleanString = z
 
 const positiveInt = z.coerce.number().int().positive();
 
+/** Unset or empty (docker compose passes `${VAR:-}` as "") both mean "not configured". */
+const optionalString = <T extends z.ZodType>(schema: T) =>
+  z.preprocess((value) => (value === '' ? undefined : value), schema.optional());
+
 export const envSchema = z
   .object({
     NODE_ENV: z.enum(['development', 'production', 'test']).default('development'),
@@ -62,10 +66,26 @@ export const envSchema = z
       .enum(['fatal', 'error', 'warn', 'info', 'debug', 'trace', 'silent'])
       .default('info'),
     SWAGGER_ENABLED: booleanString.optional(),
+
+    /**
+     * Prometheus metrics at GET /metrics on their own port, so they are never reachable through
+     * the public /api proxy. Keep this port private (scraped from inside the network only).
+     */
+    METRICS_ENABLED: booleanString.default(true),
+    METRICS_PORT: positiveInt.default(9464),
+
+    /** Error tracking (Sentry). Off unless set. Read early by instrument.ts, validated here. */
+    SENTRY_DSN: optionalString(z.url('SENTRY_DSN must be a URL')),
+    SENTRY_ENVIRONMENT: optionalString(z.string()),
+    SENTRY_RELEASE: optionalString(z.string()),
   })
   .refine((env) => env.SESSION_MAX_LIFETIME_DAYS >= env.REFRESH_TOKEN_TTL_DAYS, {
     path: ['SESSION_MAX_LIFETIME_DAYS'],
     message: 'SESSION_MAX_LIFETIME_DAYS must be greater than or equal to REFRESH_TOKEN_TTL_DAYS',
+  })
+  .refine((env) => !env.METRICS_ENABLED || env.METRICS_PORT !== env.PORT, {
+    path: ['METRICS_PORT'],
+    message: 'METRICS_PORT must differ from PORT (metrics must not be served on the public port)',
   })
   .transform((env) => ({
     ...env,
@@ -77,6 +97,27 @@ export const envSchema = z
   }));
 
 export type Env = z.infer<typeof envSchema>;
+
+/**
+ * Settings that are valid but unsafe in production. Logged as warnings at startup: plain-HTTP
+ * local runs of the production build (docker compose) legitimately use some of them.
+ */
+export function productionWarnings(
+  env: Pick<Env, 'NODE_ENV' | 'COOKIE_SECURE' | 'SWAGGER_ENABLED'>,
+): string[] {
+  if (env.NODE_ENV !== 'production') return [];
+  const warnings: string[] = [];
+  if (!env.COOKIE_SECURE) {
+    warnings.push(
+      'COOKIE_SECURE is false: session cookies are also sent over plain HTTP. ' +
+        'Serve the app over HTTPS and leave COOKIE_SECURE unset (or true).',
+    );
+  }
+  if (env.SWAGGER_ENABLED) {
+    warnings.push('SWAGGER_ENABLED is true: the API docs at /api/docs are publicly reachable.');
+  }
+  return warnings;
+}
 
 /** Used by ConfigModule: fail fast with a readable message on invalid configuration. */
 export function validateEnv(config: Record<string, unknown>): Env {

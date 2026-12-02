@@ -5,7 +5,10 @@ import {
   HttpException,
   Logger,
 } from '@nestjs/common';
+import * as Sentry from '@sentry/node';
 import { AllExceptionsFilter } from './all-exceptions.filter';
+
+jest.mock('@sentry/node', () => ({ captureException: jest.fn() }));
 
 describe('AllExceptionsFilter', () => {
   const filter = new AllExceptionsFilter();
@@ -14,6 +17,7 @@ describe('AllExceptionsFilter', () => {
   let host: ArgumentsHost;
 
   beforeEach(() => {
+    jest.clearAllMocks();
     json = jest.fn();
     status = jest.fn().mockReturnValue({ json });
     host = {
@@ -69,7 +73,14 @@ describe('AllExceptionsFilter', () => {
     expect(body().message).toBe('Internal server error');
     expect(JSON.stringify(body())).not.toContain('secret');
     expect(logSpy).toHaveBeenCalled();
+    expect(Sentry.captureException).toHaveBeenCalledTimes(1);
     logSpy.mockRestore();
+  });
+
+  it('sends only unexpected errors to error tracking, never HttpExceptions', () => {
+    filter.catch(new ConflictException('Email taken'), host);
+    filter.catch(new HttpException('Unavailable', 503), host);
+    expect(Sentry.captureException).not.toHaveBeenCalled();
   });
 
   it('answers body-parser client errors with their status, without logging a stack', () => {

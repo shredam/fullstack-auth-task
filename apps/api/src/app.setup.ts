@@ -3,6 +3,7 @@ import { DocumentBuilder, SwaggerModule } from '@nestjs/swagger';
 import cookieParser from 'cookie-parser';
 import helmet from 'helmet';
 import { AppConfigService } from './config/app-config.service';
+import { MetricsService } from './metrics/metrics.service';
 import { ACCESS_TOKEN_COOKIE } from './auth/auth.types';
 import { bodyParserErrorHandler } from './common/middleware/body-parser-errors.middleware';
 import { originCheck, requireJsonBody } from './common/middleware/csrf.middleware';
@@ -21,6 +22,8 @@ export function configureApp(app: NestExpressApplication): void {
   if (proxyHops > 0) app.set('trust proxy', proxyHops);
 
   app.setGlobalPrefix('api');
+  // First, so requests rejected by later middleware (CSRF, 415, 413) are measured too.
+  app.use(app.get(MetricsService).httpMiddleware());
   app.use(helmet());
   app.use(cookieParser());
   app.use(originCheck(config.get('CORS_ORIGIN')));

@@ -7,6 +7,7 @@ import {
   HttpStatus,
   Logger,
 } from '@nestjs/common';
+import * as Sentry from '@sentry/node';
 import type { Request, Response } from 'express';
 import { isBodyParserError } from '../middleware/body-parser-errors.middleware';
 
@@ -53,6 +54,9 @@ export class AllExceptionsFilter implements ExceptionFilter {
       }
     } else {
       this.logger.error({ err: exception, path, method: request.method }, 'Unhandled exception');
+      // Only real bugs reach error tracking, never expected 4xx/5xx HttpExceptions. A no-op
+      // unless SENTRY_DSN is set.
+      Sentry.captureException(exception);
     }
 
     response.status(status).json(body);

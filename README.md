@@ -2,7 +2,7 @@
 
 A production-minded sign up / sign in module.
 
-- **API**: NestJS 11, MongoDB (Mongoose), argon2id, httpOnly cookie sessions with rotating refresh tokens, Swagger docs, structured logging, rate limiting shared across instances, per-account lockout, an audit log, breached-password checks, liveness/readiness probes.
+- **API**: NestJS 11, MongoDB (Mongoose), argon2id, httpOnly cookie sessions with rotating refresh tokens, Swagger docs, structured logging, Prometheus metrics, optional Sentry error tracking, rate limiting shared across instances, per-account lockout, an audit log, breached-password checks, liveness/readiness probes.
 - **Web**: React 19 + TypeScript + Vite + Tailwind CSS v4, react-hook-form, TanStack Query, React Router.
 - **Shared**: one package with the zod validation rules used by **both** the API and the forms, so they cannot drift apart.
 
@@ -17,13 +17,15 @@ cp .env.example .env    # then set JWT_ACCESS_SECRET (the command to generate on
 docker compose up --build
 ```
 
-| URL                                    | What                                                      |
-| -------------------------------------- | --------------------------------------------------------- |
-| http://localhost:8080                  | Web app (nginx, proxies `/api` to the API)                |
-| http://localhost:8080/api/docs         | Swagger / OpenAPI docs (enabled by `.env.example`)        |
-| http://localhost:8080/api/health/ready | Readiness (MongoDB ping); `/api/health/live` for liveness |
+| URL                                    | What                                                                |
+| -------------------------------------- | ------------------------------------------------------------------- |
+| http://localhost:8080                  | Web app (nginx, proxies `/api` to the API)                          |
+| http://localhost:8080/api/docs         | Swagger / OpenAPI docs (uncomment `SWAGGER_ENABLED=true` in `.env`) |
+| http://localhost:8080/api/health/ready | Readiness (MongoDB ping); `/api/health/live` for liveness           |
 
 > `JWT_ACCESS_SECRET` has no default: compose refuses to start without it, because a secret printed in the repository would let anyone forge sessions.
+
+> `.env.example` sets `COOKIE_SECURE=false` because this stack is plain HTTP. **Delete that line in production**: cookies are then `Secure` (compose defaults to `true`), and the API logs a startup warning while an unsafe setting (insecure cookies, public Swagger) is active with `NODE_ENV=production`.
 
 > The API port is deliberately not published: nginx is the only way in, because the API trusts nginx's `X-Forwarded-For` for rate limiting. A directly reachable API would let clients fake their IP.
 
@@ -81,9 +83,12 @@ A Husky pre-commit hook runs ESLint and Prettier on staged files. GitHub Actions
 │   │   │   ├── users/        user schema/service, protected GET /users/me
 │   │   │   ├── sessions/     session schema (one per signed-in device)
 │   │   │   ├── health/       liveness and readiness probes
+│   │   │   ├── metrics/      Prometheus metrics (HTTP, security events, process), private scrape port
+│   │   │   ├── observability/ Sentry error tracking with request data scrubbed
 │   │   │   ├── config/       zod-validated environment (fails fast)
 │   │   │   ├── common/       validation pipe, exception filter, CSRF / JSON-only middleware, swagger helper
 │   │   │   ├── app.setup.ts  helmet, cookies, CSRF checks, CORS, prefix, Swagger (shared with e2e tests)
+│   │   │   ├── instrument.ts error tracking, loaded before everything else
 │   │   │   └── main.ts
 │   │   └── test/             e2e tests (supertest + mongodb-memory-server)
 │   └── web/                  React app
@@ -141,6 +146,15 @@ Base path: `/api`. Errors always have the shape `{ statusCode, message, errors?,
 - **Hardening**: helmet, a 10 kb body limit (413 when exceeded), a CSP and other security headers on every page nginx serves, HSTS over HTTPS, an env schema that refuses to boot with a weak or missing JWT secret, Swagger off by default in production, log redaction of cookies, authorization headers and passwords, client request ids accepted only when well-formed, and error bodies that never echo query strings.
 - **The web app** never treats "could not refresh" (offline, 429, 5xx) as "signed out": it shows an error with a retry. Signing in or out in one tab is mirrored in the other tabs (BroadcastChannel), and the session is re-checked when the user returns to a tab.
 
+## Observability
+
+- **Logs**: structured JSON (pino) with a request id on every line (`x-request-id`, echoed back), credentials redacted.
+- **Metrics**: Prometheus format at `GET /metrics` on a **separate port** (`METRICS_PORT`, default `9464`), so they are never reachable through nginx or the public API. In compose, scrape `http://api:9464/metrics` from the same network; never publish that port.
+  - `http_requests_total` and `http_request_duration_seconds` by method, **route template** (never the raw URL, so label cardinality stays bounded) and status, including requests rejected by the CSRF / JSON-only checks;
+  - `auth_events_total{type}`: every audit event (`signin.failed`, `signin.locked`, `session.reuse_detected`...), handy for alerts on brute force or token theft;
+  - Node.js process metrics (CPU, memory, event loop lag, GC).
+- **Error tracking**: set `SENTRY_DSN` to send unhandled errors (500s, startup failures, crashes) to Sentry. Expected errors (4xx, health 503) are not sent. The SDK is configured to collect no request or response bodies, cookies, credential headers, query strings, database queries or user details, and a `beforeSend` hook strips them again as a last line of defence.
+
 ## Environment variables (API)
 
 See [`apps/api/.env.example`](apps/api/.env.example). All are validated at startup.
@@ -154,7 +168,7 @@ See [`apps/api/.env.example`](apps/api/.env.example). All are validated at start
 | `SESSION_MAX_LIFETIME_DAYS`                                  | `30`                          | absolute cap, `>= REFRESH_TOKEN_TTL_DAYS`                                 |
 | `REFRESH_TOKEN_REUSE_GRACE_SECONDS`                          | `30`                          | concurrent-refresh window (0 to 300)                                      |
 | `CORS_ORIGIN`                                                | `http://localhost:5173`       | comma-separated; also the cross-site request allow-list                   |
-| `COOKIE_SECURE`                                              | `true` in production          | set `false` only for plain-HTTP local use                                 |
+| `COOKIE_SECURE`                                              | `true` in production          | `false` only for plain-HTTP local use (warns in production)               |
 | `TRUST_PROXY`                                                | `false`                       | number of proxies in front (`true` = 1); only if they are the sole way in |
 | `RATE_LIMIT_TTL_SECONDS` / `RATE_LIMIT_MAX`                  | `60` / `10`                   | per IP, sign in and sign up                                               |
 | `RATE_LIMIT_SESSION_TTL_SECONDS` / `RATE_LIMIT_SESSION_MAX`  | `60` / `60`                   | per IP, refresh and logout                                                |
@@ -163,14 +177,17 @@ See [`apps/api/.env.example`](apps/api/.env.example). All are validated at start
 | `BREACHED_PASSWORD_CHECK`                                    | `true` (`false` in tests)     | fails open if the service is unreachable                                  |
 | `BREACHED_PASSWORD_API_URL` / `BREACHED_PASSWORD_TIMEOUT_MS` | HIBP / `2000`                 |                                                                           |
 | `LOG_LEVEL`                                                  | `info`                        | pino levels or `silent`                                                   |
-| `SWAGGER_ENABLED`                                            | `true`, `false` in production |                                                                           |
+| `SWAGGER_ENABLED`                                            | `true`, `false` in production | warns at startup if `true` in production                                  |
+| `METRICS_ENABLED` / `METRICS_PORT`                           | `true` / `9464`               | private scrape port, must differ from `PORT`                              |
+| `SENTRY_DSN`                                                 | unset (off)                   | error tracking                                                            |
+| `SENTRY_ENVIRONMENT` / `SENTRY_RELEASE`                      | `NODE_ENV` / unset            |                                                                           |
 | `PORT`, `NODE_ENV`                                           | `3000`, `development`         |                                                                           |
 
 ## Testing
 
 - `packages/shared`: schema and password rule tests (Vitest).
-- `apps/api` unit tests: `AuthService` (hashing, generic errors, breached passwords, lockout, audit events, compare-and-swap rotation, the concurrent-refresh grace window, reuse detection, absolute expiry, logout), the JWT guard (including a forged `sub`), the CSRF / JSON-only middleware, the breached-password client, the audit service, the exception filter, the body-parser error mapping, the validation pipe, `UsersService` and the env schema.
-- `apps/api` e2e tests boot the real app with the production middleware stack against an in-memory MongoDB: validation, duplicates, cookie flags, the protected endpoint, refresh rotation and reuse, two tabs refreshing at once, logout, 413/415/malformed JSON, health probes, login CSRF (form, `text/plain`, foreign `Origin`, cross-site logout), a forged access token, cookies kept on a refresh server error, the audit trail, request ids, breached passwords (against a local stand-in for the HIBP API), per-account lockout across IPs, rate limits shared by two API instances, the separate refresh limit, spoofed `X-Forwarded-For`, and the MongoDB throttler storage itself (windows, blocks, concurrency).
+- `apps/api` unit tests: `AuthService` (hashing, generic errors, breached passwords, lockout, audit events, compare-and-swap rotation, the concurrent-refresh grace window, reuse detection, absolute expiry, logout), the JWT guard (including a forged `sub`), the CSRF / JSON-only middleware, the breached-password client, the audit service, the exception filter, the body-parser error mapping, the validation pipe, `UsersService`, the env schema and production warnings, and the Sentry setup and scrubbing.
+- `apps/api` e2e tests boot the real app with the production middleware stack against an in-memory MongoDB: validation, duplicates, cookie flags, the protected endpoint, refresh rotation and reuse, two tabs refreshing at once, logout, 413/415/malformed JSON, health probes, login CSRF (form, `text/plain`, foreign `Origin`, cross-site logout), a forged access token, cookies kept on a refresh server error, the audit trail, request ids, breached passwords (against a local stand-in for the HIBP API), per-account lockout across IPs, rate limits shared by two API instances, the separate refresh limit, spoofed `X-Forwarded-For`, the MongoDB throttler storage itself (windows, blocks, concurrency), and the metrics (route templates, CSRF rejections, security events, the private scrape port).
 - `apps/web`: component tests (Vitest + Testing Library) for sign up and sign in, the strength meter, route guards (server-down and rate-limited states, return to the exact page), refresh-on-401 with a shared refresh request and a refresh that fails without signing out, cross-tab sign-in/sign-out, logout success and failure, redirect safety, the retry policy and form error mapping.
 - `e2e` (Playwright, Chromium) against the full Docker stack through nginx: sign up / reload / log out / sign in, generic errors, duplicate email, client validation, return path, sign-out and sign-in mirrored across tabs, cookie flags, security headers, a login CSRF attempt from another origin, cross-origin reads, health probes.
 
