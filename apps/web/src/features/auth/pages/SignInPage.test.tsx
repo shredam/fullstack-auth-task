@@ -1,6 +1,6 @@
 import { screen } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
-import { mockFetch, renderApp, testUser } from '@/test/utils';
+import { isSessionCheck, mockFetch, renderApp, testUser } from '@/test/utils';
 
 const signedOut = { status: 401, body: { message: 'Unauthorized' } };
 
@@ -13,7 +13,7 @@ async function fillAndSubmit(email: string, password: string) {
 
 describe('SignInPage', () => {
   it('requires both fields before calling the API', async () => {
-    const fetchMock = mockFetch((url) => (url.endsWith('/users/me') ? signedOut : { status: 500 }));
+    const fetchMock = mockFetch((url) => (isSessionCheck(url) ? signedOut : { status: 500 }));
     renderApp('/signin');
     await screen.findByLabelText('Email');
 
@@ -29,7 +29,7 @@ describe('SignInPage', () => {
 
   it('does not apply the sign-up password rules on sign in', async () => {
     const fetchMock = mockFetch((url) =>
-      url.endsWith('/users/me') ? signedOut : { status: 401, body: { message: 'Invalid' } },
+      isSessionCheck(url) ? signedOut : { status: 401, body: { message: 'Invalid' } },
     );
     renderApp('/signin');
 
@@ -42,7 +42,7 @@ describe('SignInPage', () => {
 
   it('shows the generic error for wrong credentials', async () => {
     mockFetch((url) =>
-      url.endsWith('/users/me')
+      isSessionCheck(url)
         ? signedOut
         : { status: 401, body: { statusCode: 401, message: 'Invalid email or password' } },
     );
@@ -56,7 +56,7 @@ describe('SignInPage', () => {
 
   it('shows the rate-limit message from the API', async () => {
     mockFetch((url) =>
-      url.endsWith('/users/me')
+      isSessionCheck(url)
         ? signedOut
         : {
             status: 429,
@@ -75,7 +75,7 @@ describe('SignInPage', () => {
 
   it('shows a connection error when the server is unreachable', async () => {
     mockFetch((url) => {
-      if (url.endsWith('/users/me')) return signedOut;
+      if (isSessionCheck(url)) return signedOut;
       throw new TypeError('Failed to fetch');
     });
     renderApp('/signin');
@@ -87,7 +87,7 @@ describe('SignInPage', () => {
 
   it('signs in, normalises the email and opens the application', async () => {
     const fetchMock = mockFetch((url) => {
-      if (url.endsWith('/users/me')) return signedOut;
+      if (isSessionCheck(url)) return signedOut;
       if (url.endsWith('/auth/signin')) return { status: 200, body: testUser };
       return { status: 500 };
     });

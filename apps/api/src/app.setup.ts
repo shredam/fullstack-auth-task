@@ -5,23 +5,29 @@ import helmet from 'helmet';
 import { AppConfigService } from './config/app-config.service';
 import { ACCESS_TOKEN_COOKIE } from './auth/auth.types';
 import { bodyParserErrorHandler } from './common/middleware/body-parser-errors.middleware';
+import { originCheck, requireJsonBody } from './common/middleware/csrf.middleware';
 
 /**
  * HTTP-level configuration shared by main.ts and the e2e tests,
  * so tests exercise exactly the same middleware stack as production.
+ *
+ * The app must be created with `bodyParser: false`: only the JSON parser is registered here.
  */
 export function configureApp(app: NestExpressApplication): void {
   const config = app.get(AppConfigService);
 
+  // Set first: req.ip and req.protocol (used by the origin check) depend on it.
+  const proxyHops = config.get('TRUST_PROXY');
+  if (proxyHops > 0) app.set('trust proxy', proxyHops);
+
   app.setGlobalPrefix('api');
   app.use(helmet());
   app.use(cookieParser());
+  app.use(originCheck(config.get('CORS_ORIGIN')));
+  app.use(requireJsonBody);
   app.useBodyParser('json', { limit: '10kb' });
-  // Registered here (not left to Nest's defaults) so the error handler below runs after it.
-  app.useBodyParser('urlencoded', { limit: '10kb', extended: false });
   app.use(bodyParserErrorHandler);
   app.enableCors({ origin: config.get('CORS_ORIGIN'), credentials: true });
-  if (config.get('TRUST_PROXY')) app.set('trust proxy', 1);
   app.enableShutdownHooks();
 
   if (config.get('SWAGGER_ENABLED')) {

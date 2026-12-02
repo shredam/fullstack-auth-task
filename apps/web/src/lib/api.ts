@@ -23,27 +23,63 @@ interface RequestOptions {
   signal?: AbortSignal;
 }
 
-let refreshInFlight: Promise<boolean> | null = null;
+/**
+ * - refreshed: new cookies are set, retry the request.
+ * - rejected: the session is gone (401), the user is signed out.
+ * - failed: the refresh could not be done (offline, rate limited, server error). The session may
+ *   well still be valid, so this must not be treated as a sign-out.
+ */
+type RefreshResult =
+  { outcome: 'refreshed' } | { outcome: 'rejected' } | { outcome: 'failed'; error: ApiError };
+
+const networkError = () =>
+  new ApiError(0, {
+    statusCode: 0,
+    message: 'Unable to reach the server. Check your connection and try again.',
+  });
+
+async function toApiError(res: Response): Promise<ApiError> {
+  const body = (await res.json().catch(() => null)) as ApiErrorBody | null;
+  return new ApiError(res.status, {
+    statusCode: res.status,
+    message: body?.message ?? 'Something went wrong. Please try again.',
+    errors: body?.errors,
+  });
+}
+
+let refreshInFlight: Promise<RefreshResult> | null = null;
 
 /** Rotates the session cookies. Concurrent 401s share a single refresh request. */
-function refreshSession(): Promise<boolean> {
-  refreshInFlight ??= fetch(`${API_URL}/auth/refresh`, { method: 'POST', credentials: 'include' })
-    .then((res) => res.ok)
-    .catch(() => false)
-    .finally(() => {
-      refreshInFlight = null;
-    });
+function refreshSession(): Promise<RefreshResult> {
+  refreshInFlight ??= (async (): Promise<RefreshResult> => {
+    let res: Response;
+    try {
+      res = await fetch(`${API_URL}/auth/refresh`, { method: 'POST', credentials: 'include' });
+    } catch {
+      return { outcome: 'failed', error: networkError() };
+    }
+    if (res.ok) return { outcome: 'refreshed' };
+    if (res.status === 401) return { outcome: 'rejected' };
+    return { outcome: 'failed', error: await toApiError(res) };
+  })().finally(() => {
+    refreshInFlight = null;
+  });
   return refreshInFlight;
 }
 
 async function send(path: string, { method = 'GET', body, signal }: RequestOptions) {
-  return fetch(`${API_URL}${path}`, {
-    method,
-    signal,
-    credentials: 'include',
-    headers: body === undefined ? undefined : { 'Content-Type': 'application/json' },
-    body: body === undefined ? undefined : JSON.stringify(body),
-  });
+  try {
+    return await fetch(`${API_URL}${path}`, {
+      method,
+      signal,
+      credentials: 'include',
+      headers: body === undefined ? undefined : { 'Content-Type': 'application/json' },
+      body: body === undefined ? undefined : JSON.stringify(body),
+    });
+  } catch (error) {
+    if (error instanceof DOMException && error.name === 'AbortError') throw error;
+    throw networkError();
+  }
 }
 
 /**
@@ -51,29 +87,17 @@ async function send(path: string, { method = 'GET', body, signal }: RequestOptio
  * on an expired access token (401) it refreshes the session once and retries.
  */
 export async function apiFetch<T>(path: string, options: RequestOptions = {}): Promise<T> {
-  let res: Response;
-  try {
-    res = await send(path, options);
-    if (res.status === 401 && !path.startsWith('/auth/') && (await refreshSession())) {
-      res = await send(path, options);
-    }
-  } catch (error) {
-    if (error instanceof DOMException && error.name === 'AbortError') throw error;
-    throw new ApiError(0, {
-      statusCode: 0,
-      message: 'Unable to reach the server. Check your connection and try again.',
-    });
+  let res = await send(path, options);
+
+  if (res.status === 401 && !path.startsWith('/auth/')) {
+    const refresh = await refreshSession();
+    if (refresh.outcome === 'refreshed') res = await send(path, options);
+    // Surface why the session could not be renewed instead of the 401, which would read as
+    // "signed out".
+    else if (refresh.outcome === 'failed') throw refresh.error;
   }
 
-  if (!res.ok) {
-    const body = (await res.json().catch(() => null)) as ApiErrorBody | null;
-    throw new ApiError(res.status, {
-      statusCode: res.status,
-      message: body?.message ?? 'Something went wrong. Please try again.',
-      errors: body?.errors,
-    });
-  }
-
+  if (!res.ok) throw await toApiError(res);
   if (res.status === 204) return undefined as T;
   return (await res.json()) as T;
 }

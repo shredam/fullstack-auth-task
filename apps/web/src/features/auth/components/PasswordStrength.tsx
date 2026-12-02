@@ -1,4 +1,5 @@
 import { getPasswordRuleResults } from '@app/shared';
+import { passwordStrengthLevel, STRONG_PASSWORD_LENGTH } from './password-strength';
 
 const levels = [
   { label: 'Too weak', bar: 'bg-slate-200', text: 'text-slate-500' },
@@ -11,17 +12,17 @@ const levels = [
 /** Live checklist driven by the same rules the API enforces (from @app/shared). */
 export function PasswordStrength({ password }: { password: string }) {
   const results = getPasswordRuleResults(password);
-  const passed = results.filter((r) => r.passed).length;
-  const level = levels[password ? passed : 0];
+  const levelIndex = passwordStrengthLevel(password);
+  const level = levels[levelIndex];
 
   return (
     <div className="space-y-2 pt-1" aria-live="polite">
       <div className="flex items-center gap-3">
         <div className="flex flex-1 gap-1" aria-hidden="true">
-          {results.map((rule, i) => (
+          {[1, 2, 3, 4].map((step) => (
             <div
-              key={rule.id}
-              className={`h-1.5 flex-1 rounded-full transition-colors ${i < passed ? level.bar : 'bg-slate-200'}`}
+              key={step}
+              className={`h-1.5 flex-1 rounded-full transition-colors ${step <= levelIndex ? level.bar : 'bg-slate-200'}`}
             />
           ))}
         </div>
@@ -40,6 +41,11 @@ export function PasswordStrength({ password }: { password: string }) {
           </li>
         ))}
       </ul>
+      {levelIndex === 3 && (
+        <p className="text-xs text-slate-500">
+          Use {STRONG_PASSWORD_LENGTH}+ characters for a strong password.
+        </p>
+      )}
     </div>
   );
 }

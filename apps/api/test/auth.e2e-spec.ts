@@ -212,12 +212,12 @@ describe('Auth (e2e)', () => {
       expect(res.body).toMatchObject({ statusCode: 413, message: 'Request body is too large' });
     });
 
-    it('answers an oversized form body with 413', async () => {
+    it('refuses a form body (JSON only) with 415, whatever its size', async () => {
       await agent
         .post('/api/auth/signin')
         .type('form')
         .send(`email=${'a'.repeat(20_000)}`)
-        .expect(413);
+        .expect(415);
     });
 
     it('answers malformed JSON with 400 and no parser internals', async () => {
@@ -230,10 +230,16 @@ describe('Auth (e2e)', () => {
     });
   });
 
-  describe('GET /api/health', () => {
-    it('reports MongoDB as up', async () => {
-      const res = await agent.get('/api/health').expect(200);
+  describe('health', () => {
+    it.each(['/api/health', '/api/health/ready'])('%s reports MongoDB as up', async (path) => {
+      const res = await agent.get(path).expect(200);
       expect(res.body.status).toBe('ok');
+      expect(res.body.info.mongodb.status).toBe('up');
+    });
+
+    it('/api/health/live checks no dependency', async () => {
+      const res = await agent.get('/api/health/live').expect(200);
+      expect(res.body).toMatchObject({ status: 'ok', info: {} });
     });
   });
 });

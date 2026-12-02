@@ -1,0 +1,19 @@
+# HTTPS on top of docker-compose.yml: nginx terminates TLS, redirects HTTP to HTTPS and sends HSTS
+# (except for "localhost"), and the API marks its cookies Secure.
+#
+#   1. Put a certificate and key in ./certs/tls.crt and ./certs/tls.key (see README, "HTTPS").
+#   2. docker compose -f docker-compose.yml -f docker-compose.tls.yml up --build
+#   3. Open https://localhost (or your host name, and set CORS_ORIGIN to match).
+services:
+  api:
+    environment:
+      COOKIE_SECURE: 'true'
+      CORS_ORIGIN: ${CORS_ORIGIN:-https://localhost}
+
+  web:
+    ports: !override
+      - '80:80'
+      - '443:443'
+    volumes:
+      - ./apps/web/nginx/https.conf:/etc/nginx/conf.d/default.conf:ro
+      - ${TLS_CERT_DIR:-./certs}:/etc/nginx/certs:ro

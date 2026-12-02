@@ -10,3 +10,10 @@ coverage/
 .vscode/*
 !.vscode/extensions.json
 .idea/
+
+# Local TLS certificates (see README, HTTPS)
+certs/
+
+# Playwright
+e2e/test-results/
+e2e/playwright-report/

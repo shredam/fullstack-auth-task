@@ -47,10 +47,20 @@ Essentially all code and config, then reviewed and verified by running it:
 
 Nothing was accepted on "looks right"; every step was run:
 
-- Every slice: `lint`, `typecheck`, unit tests and e2e tests green before commit (51 tests in total).
+- Every slice: `lint`, `typecheck`, unit tests and e2e tests green before commit.
 - `docker compose up --build`, then a curl smoke test through nginx: health, 400 field errors, 201 with cookies, protected `/users/me` returning 401 without a cookie and 200 with one, the generic 401 on a wrong password, Swagger, and the SPA fallback.
 - A browser run of the full flow: validation messages, strength meter, sign up, welcome page, reload keeps the session, `document.cookie` is empty (tokens are httpOnly), logout, protected route redirect.
 - API container logs show `[REDACTED]` in place of cookies, and never contain a token.
+
+## Second review pass
+
+A whole-repo review (not just a diff) found issues the first passes missed. Two were confirmed with a throwaway e2e test before fixing:
+
+- **Login CSRF**: Nest registers a form-body parser by default, so a cross-site HTML form could sign a victim into the attacker's account despite `SameSite=Lax`. Now JSON-only bodies plus an `Origin` / `Sec-Fetch-Site` check.
+- **Session binding**: the guard checked that the token's session existed but not that it belonged to the token's user. Combined with compose's printed default JWT secret, that was an account takeover. The guard now compares the session owner, and compose has no default secret.
+- Also fixed: refresh cleared cookies on a 500; the web app treated a failed (429/5xx/offline) refresh as a sign-out; one per-IP limit shared by sign-in and refresh; no per-account limit; query strings echoed in errors; unvalidated client request ids; return path losing query/hash; no cross-tab sign-out; a misleading "Strong" label.
+- Added: MongoDB-backed shared rate-limit storage, per-account lockout, an audit log, breached-password checks, liveness/readiness probes, an HTTPS compose override with HSTS, and Playwright tests against the Docker stack.
+- Tests caught a bug in the new code itself: the audit schema's union-typed `type` field needed an explicit `type: String`, or the API would have crashed at boot.
 
 ## Where AI output needed the most scrutiny
 

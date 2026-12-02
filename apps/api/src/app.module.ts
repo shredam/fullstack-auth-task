@@ -9,7 +9,12 @@ import { AllExceptionsFilter } from './common/filters/all-exceptions.filter';
 import { AppConfigModule } from './config/app-config.module';
 import { AppConfigService } from './config/app-config.service';
 import { HealthModule } from './health/health.module';
+import { MongoThrottlerStorage } from './rate-limit/mongo-throttler.storage';
+import { CREDENTIALS_THROTTLER, SESSION_THROTTLER } from './rate-limit/throttlers';
+import { RateLimitModule } from './rate-limit/rate-limit.module';
 import { UsersModule } from './users/users.module';
+
+const REQUEST_ID_PATTERN = /^[\w.-]{1,64}$/;
 
 @Module({
   imports: [
@@ -20,7 +25,13 @@ import { UsersModule } from './users/users.module';
         pinoHttp: {
           level: config.get('LOG_LEVEL'),
           genReqId: (req, res) => {
-            const id = (req.headers['x-request-id'] as string | undefined) ?? randomUUID();
+            // A client-supplied id is kept only if it looks like one, so it cannot forge or
+            // flood log fields.
+            const incoming = req.headers['x-request-id'];
+            const id =
+              typeof incoming === 'string' && REQUEST_ID_PATTERN.test(incoming)
+                ? incoming
+                : randomUUID();
             res.setHeader('x-request-id', id);
             return id;
           },
@@ -53,10 +64,24 @@ import { UsersModule } from './users/users.module';
       }),
     }),
     ThrottlerModule.forRootAsync({
-      inject: [AppConfigService],
-      useFactory: (config: AppConfigService) => ({
+      imports: [RateLimitModule],
+      inject: [AppConfigService, MongoThrottlerStorage],
+      useFactory: (config: AppConfigService, storage: MongoThrottlerStorage) => ({
+        // Shared by every API instance (see MongoThrottlerStorage).
+        storage,
         throttlers: [
-          { ttl: config.get('RATE_LIMIT_TTL_SECONDS') * 1000, limit: config.get('RATE_LIMIT_MAX') },
+          {
+            // Sign in / sign up. Keeps the "default" name so 429s carry a plain Retry-After.
+            name: CREDENTIALS_THROTTLER,
+            ttl: config.get('RATE_LIMIT_TTL_SECONDS') * 1000,
+            limit: config.get('RATE_LIMIT_MAX'),
+          },
+          {
+            // Refresh / logout: every open tab refreshes, and users may share an IP (NAT).
+            name: SESSION_THROTTLER,
+            ttl: config.get('RATE_LIMIT_SESSION_TTL_SECONDS') * 1000,
+            limit: config.get('RATE_LIMIT_SESSION_MAX'),
+          },
         ],
         // Shown to users as is (the default is "ThrottlerException: Too Many Requests").
         errorMessage: 'Too many attempts. Please wait a moment and try again.',

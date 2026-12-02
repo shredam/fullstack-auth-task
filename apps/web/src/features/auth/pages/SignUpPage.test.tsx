@@ -1,13 +1,11 @@
 import { screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
-import { mockFetch, renderApp, testUser } from '@/test/utils';
+import { isSessionCheck, mockFetch, renderApp, testUser } from '@/test/utils';
 
 describe('SignUpPage', () => {
   it('validates fields on the client before calling the API', async () => {
     const fetchMock = mockFetch((url) =>
-      url.endsWith('/users/me')
-        ? { status: 401, body: { message: 'Unauthorized' } }
-        : { status: 500 },
+      isSessionCheck(url) ? { status: 401, body: { message: 'Unauthorized' } } : { status: 500 },
     );
     const user = userEvent.setup();
     renderApp('/signup');
@@ -28,7 +26,7 @@ describe('SignUpPage', () => {
 
   it('shows a duplicate email error from the API next to the email field', async () => {
     mockFetch((url) => {
-      if (url.endsWith('/users/me')) return { status: 401, body: { message: 'Unauthorized' } };
+      if (isSessionCheck(url)) return { status: 401, body: { message: 'Unauthorized' } };
       if (url.endsWith('/auth/signup'))
         return {
           status: 409,
@@ -52,7 +50,7 @@ describe('SignUpPage', () => {
 
   it('signs the user up and shows the welcome page', async () => {
     mockFetch((url) => {
-      if (url.endsWith('/users/me')) return { status: 401, body: { message: 'Unauthorized' } };
+      if (isSessionCheck(url)) return { status: 401, body: { message: 'Unauthorized' } };
       if (url.endsWith('/auth/signup')) return { status: 201, body: testUser };
       return { status: 500 };
     });

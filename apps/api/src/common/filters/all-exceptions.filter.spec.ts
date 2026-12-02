@@ -33,6 +33,17 @@ describe('AllExceptionsFilter', () => {
     expect(body().timestamp).toEqual(expect.any(String));
   });
 
+  it('does not echo the query string back in the path', () => {
+    host = {
+      switchToHttp: () => ({
+        getResponse: () => ({ status }),
+        getRequest: () => ({ url: '/api/test?token=secret&x=1', method: 'GET' }),
+      }),
+    } as unknown as ArgumentsHost;
+    filter.catch(new ConflictException('Email taken'), host);
+    expect(body().path).toBe('/api/test');
+  });
+
   it('passes field errors through', () => {
     filter.catch(
       new BadRequestException({ message: 'Validation failed', errors: { email: ['Invalid'] } }),

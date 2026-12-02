@@ -17,7 +17,7 @@ export default async function globalSetup(): Promise<void> {
     MONGODB_URI: mongo.getUri('auth-e2e'),
     JWT_ACCESS_SECRET: 'e2e-test-secret-that-is-long-enough-1234567890',
     RATE_LIMIT_MAX: '1000',
-    LOG_LEVEL: 'silent',
+    LOG_LEVEL: process.env.E2E_LOG_LEVEL ?? 'silent',
     SWAGGER_ENABLED: 'false',
   });
 }

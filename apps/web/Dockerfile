@@ -15,8 +15,10 @@ COPY apps/web apps/web
 RUN npm run build -w @app/shared && npm run build -w @app/web
 
 FROM nginx:1.29-alpine AS runtime
-COPY apps/web/nginx.conf /etc/nginx/conf.d/default.conf
-COPY apps/web/security-headers.conf /etc/nginx/snippets/security-headers.conf
+COPY apps/web/nginx/http.conf /etc/nginx/conf.d/default.conf
+# Not loaded by default: docker-compose.tls.yml mounts it over default.conf.
+COPY apps/web/nginx/https.conf /etc/nginx/https.conf
+COPY apps/web/nginx/app-locations.conf apps/web/nginx/security-headers.conf /etc/nginx/snippets/
 COPY --from=build /app/apps/web/dist /usr/share/nginx/html
-EXPOSE 80
-HEALTHCHECK --interval=10s --timeout=3s --retries=5 CMD wget -qO- http://127.0.0.1/ >/dev/null || exit 1
+EXPOSE 80 443
+HEALTHCHECK --interval=10s --timeout=3s --retries=5 CMD wget -qO- http://127.0.0.1/nginx-health >/dev/null || exit 1

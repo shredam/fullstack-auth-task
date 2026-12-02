@@ -14,9 +14,16 @@ describe('validateEnv', () => {
       REFRESH_TOKEN_TTL_DAYS: 7,
       REFRESH_TOKEN_REUSE_GRACE_SECONDS: 30,
       SESSION_MAX_LIFETIME_DAYS: 30,
-      TRUST_PROXY: false,
+      TRUST_PROXY: 0,
       COOKIE_SECURE: false,
       CORS_ORIGIN: ['http://localhost:5173'],
+      RATE_LIMIT_MAX: 10,
+      RATE_LIMIT_SESSION_MAX: 60,
+      SIGNIN_LOCKOUT_MAX_FAILURES: 10,
+      SIGNIN_LOCKOUT_MINUTES: 15,
+      AUDIT_LOG_RETENTION_DAYS: 90,
+      SWAGGER_ENABLED: true,
+      BREACHED_PASSWORD_CHECK: true,
     });
   });
 
@@ -27,6 +34,27 @@ describe('validateEnv', () => {
     ).toBe(false);
   });
 
+  it('turns API docs off by default in production, unless enabled', () => {
+    expect(validateEnv({ ...base, NODE_ENV: 'production' }).SWAGGER_ENABLED).toBe(false);
+    expect(
+      validateEnv({ ...base, NODE_ENV: 'production', SWAGGER_ENABLED: 'true' }).SWAGGER_ENABLED,
+    ).toBe(true);
+  });
+
+  it('never calls the breached-password service from tests by default', () => {
+    expect(validateEnv({ ...base, NODE_ENV: 'test' }).BREACHED_PASSWORD_CHECK).toBe(false);
+    expect(validateEnv({ ...base, NODE_ENV: 'production' }).BREACHED_PASSWORD_CHECK).toBe(true);
+  });
+
+  it.each([
+    ['false', 0],
+    ['true', 1],
+    ['0', 0],
+    ['2', 2],
+  ])('reads TRUST_PROXY=%p as %i proxy hops', (value, hops) => {
+    expect(validateEnv({ ...base, TRUST_PROXY: value }).TRUST_PROXY).toBe(hops);
+  });
+
   it('splits CORS_ORIGIN into a trimmed list', () => {
     expect(
       validateEnv({ ...base, CORS_ORIGIN: 'http://a.test, http://b.test,' }).CORS_ORIGIN,
@@ -35,8 +63,11 @@ describe('validateEnv', () => {
 
   it.each([
     [{ JWT_ACCESS_SECRET: 'short' }, 'JWT_ACCESS_SECRET'],
+    [{ JWT_ACCESS_SECRET: '' }, 'JWT_ACCESS_SECRET'],
     [{ MONGODB_URI: 'postgres://x' }, 'MONGODB_URI'],
     [{ TRUST_PROXY: 'yes' }, 'TRUST_PROXY'],
+    [{ SIGNIN_LOCKOUT_MAX_FAILURES: '0' }, 'SIGNIN_LOCKOUT_MAX_FAILURES'],
+    [{ BREACHED_PASSWORD_API_URL: 'not a url' }, 'BREACHED_PASSWORD_API_URL'],
     [{ REFRESH_TOKEN_TTL_DAYS: '14', SESSION_MAX_LIFETIME_DAYS: '7' }, 'SESSION_MAX_LIFETIME_DAYS'],
   ])('refuses to boot with invalid config %p', (override, variable) => {
     expect(() => validateEnv({ ...base, ...override })).toThrow(variable);

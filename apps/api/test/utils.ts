@@ -1,11 +1,14 @@
 import { ConfigService } from '@nestjs/config';
+import { getModelToken } from '@nestjs/mongoose';
 import type { NestExpressApplication } from '@nestjs/platform-express';
 import { Test } from '@nestjs/testing';
+import type { Model } from 'mongoose';
 import type request from 'supertest';
 import { AppModule } from '../src/app.module';
 import { configureApp } from '../src/app.setup';
 import { AppConfigService } from '../src/config/app-config.service';
 import type { Env } from '../src/config/env.schema';
+import { RateLimit } from '../src/rate-limit/rate-limit.schema';
 
 /**
  * Boots the real app with the production middleware stack. `overrides` replace individual
@@ -26,9 +29,11 @@ export async function createTestApp(overrides: Partial<Env> = {}): Promise<NestE
     })
     .compile();
 
-  const app = moduleRef.createNestApplication<NestExpressApplication>();
+  const app = moduleRef.createNestApplication<NestExpressApplication>({ bodyParser: false });
   configureApp(app);
   await app.init();
+  // Rate-limit counters live in MongoDB, shared by every app in the e2e run: start clean.
+  await app.get<Model<RateLimit>>(getModelToken(RateLimit.name)).deleteMany({});
   return app;
 }
 

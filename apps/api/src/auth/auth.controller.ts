@@ -5,7 +5,17 @@ import {
   type SignUpInput,
   signUpSchema,
 } from '@app/shared';
-import { Body, Controller, HttpCode, HttpStatus, Post, Req, Res, UseGuards } from '@nestjs/common';
+import {
+  Body,
+  Controller,
+  HttpCode,
+  HttpStatus,
+  Post,
+  Req,
+  Res,
+  UnauthorizedException,
+  UseGuards,
+} from '@nestjs/common';
 import {
   ApiBadRequestResponse,
   ApiBody,
@@ -17,9 +27,10 @@ import {
   ApiTooManyRequestsResponse,
   ApiUnauthorizedResponse,
 } from '@nestjs/swagger';
-import { ThrottlerGuard } from '@nestjs/throttler';
+import { SkipThrottle, ThrottlerGuard } from '@nestjs/throttler';
 import type { Request, Response } from 'express';
 import { ZodValidationPipe } from '../common/pipes/zod-validation.pipe';
+import { CREDENTIALS_THROTTLER, SESSION_THROTTLER } from '../rate-limit/throttlers';
 import { zodToOpenApi } from '../common/swagger/zod-openapi';
 import { PublicUserDto } from '../users/dto/public-user.dto';
 import { AuthCookiesService } from './auth-cookies.service';
@@ -37,6 +48,7 @@ export class AuthController {
   ) {}
 
   @Post('signup')
+  @SkipThrottle({ [SESSION_THROTTLER]: true })
   @ApiBody({ schema: zodToOpenApi(signUpSchema) })
   @ApiCreatedResponse({ type: PublicUserDto, description: 'Account created, session cookies set' })
   @ApiBadRequestResponse({ description: 'Validation failed' })
@@ -52,6 +64,7 @@ export class AuthController {
   }
 
   @Post('signin')
+  @SkipThrottle({ [SESSION_THROTTLER]: true })
   @HttpCode(HttpStatus.OK)
   @ApiBody({ schema: zodToOpenApi(signInSchema) })
   @ApiOkResponse({ type: PublicUserDto, description: 'Signed in, session cookies set' })
@@ -67,6 +80,7 @@ export class AuthController {
   }
 
   @Post('refresh')
+  @SkipThrottle({ [CREDENTIALS_THROTTLER]: true })
   @HttpCode(HttpStatus.NO_CONTENT)
   @ApiNoContentResponse({ description: 'Tokens rotated, new cookies set' })
   @ApiUnauthorizedResponse({ description: 'Missing, invalid or reused refresh token' })
@@ -75,16 +89,18 @@ export class AuthController {
       const tokens = await this.authService.refresh(this.refreshCookie(req), this.clientMeta(req));
       this.cookies.set(res, tokens);
     } catch (error) {
-      this.cookies.clear(res);
+      // Only a rejected session signs the user out; a server error (e.g. a database blip) must not.
+      if (error instanceof UnauthorizedException) this.cookies.clear(res);
       throw error;
     }
   }
 
   @Post('logout')
+  @SkipThrottle({ [CREDENTIALS_THROTTLER]: true })
   @HttpCode(HttpStatus.NO_CONTENT)
   @ApiNoContentResponse({ description: 'Session revoked and cookies cleared' })
   async logout(@Req() req: Request, @Res({ passthrough: true }) res: Response): Promise<void> {
-    await this.authService.logout(this.refreshCookie(req));
+    await this.authService.logout(this.refreshCookie(req), this.clientMeta(req));
     this.cookies.clear(res);
   }
 

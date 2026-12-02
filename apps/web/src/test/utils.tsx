@@ -3,6 +3,7 @@ import { render } from '@testing-library/react';
 import { MemoryRouter } from 'react-router';
 import { vi } from 'vitest';
 import { AppRoutes } from '@/routes';
+import { LocationProbe } from './LocationProbe';
 
 export function renderApp(initialPath: string) {
   const queryClient = new QueryClient({
@@ -12,6 +13,7 @@ export function renderApp(initialPath: string) {
     <QueryClientProvider client={queryClient}>
       <MemoryRouter initialEntries={[initialPath]}>
         <AppRoutes />
+        <LocationProbe />
       </MemoryRouter>
     </QueryClientProvider>,
   );
@@ -36,3 +38,10 @@ export const testUser = {
   name: 'Jane Doe',
   createdAt: new Date().toISOString(),
 };
+
+/**
+ * The signed-out session check: GET /users/me answers 401, and so does the refresh it triggers.
+ * Handlers return a 401 for both while the user is signed out.
+ */
+export const isSessionCheck = (url: string) =>
+  url.endsWith('/users/me') || url.endsWith('/auth/refresh');

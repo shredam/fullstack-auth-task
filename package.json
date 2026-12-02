@@ -9,7 +9,8 @@
   },
   "workspaces": [
     "packages/*",
-    "apps/*"
+    "apps/*",
+    "e2e"
   ],
   "scripts": {
     "dev": "npm run build -w @app/shared && concurrently -n shared,api,web -c gray,blue,magenta \"npm run dev -w @app/shared\" \"npm run dev -w @app/api\" \"npm run dev -w @app/web\"",
@@ -21,7 +22,8 @@
     "typecheck": "npm run build -w @app/shared && npm run typecheck --workspaces --if-present",
     "test": "npm run build -w @app/shared && npm run test --workspaces --if-present",
     "test:e2e": "npm run build -w @app/shared && npm run test:e2e -w @app/api",
-    "prepare": "husky || true"
+    "prepare": "husky || true",
+    "test:browser": "npm run test:browser -w @app/e2e"
   },
   "lint-staged": {
     "*.{ts,tsx,js,mjs,cjs}": [

@@ -30,10 +30,12 @@ export class AllExceptionsFilter implements ExceptionFilter {
           ? exception.status
           : HttpStatus.INTERNAL_SERVER_ERROR;
 
+    // Without the query string, which may carry data that should not be echoed back or logged.
+    const path = request.url.split('?')[0];
     const body: ApiErrorBody = {
       statusCode: status,
       message: 'Internal server error',
-      path: request.url,
+      path,
       timestamp: new Date().toISOString(),
     };
 
@@ -50,10 +52,7 @@ export class AllExceptionsFilter implements ExceptionFilter {
         if (errors && typeof errors === 'object') body.errors = errors as ApiErrorBody['errors'];
       }
     } else {
-      this.logger.error(
-        { err: exception, path: request.url, method: request.method },
-        'Unhandled exception',
-      );
+      this.logger.error({ err: exception, path, method: request.method }, 'Unhandled exception');
     }
 
     response.status(status).json(body);

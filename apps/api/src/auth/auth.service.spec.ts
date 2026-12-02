@@ -1,14 +1,23 @@
-import { ConflictException, UnauthorizedException } from '@nestjs/common';
+import {
+  BadRequestException,
+  ConflictException,
+  HttpException,
+  HttpStatus,
+  UnauthorizedException,
+} from '@nestjs/common';
 import { JwtService } from '@nestjs/jwt';
 import { getModelToken } from '@nestjs/mongoose';
 import { Test } from '@nestjs/testing';
 import * as argon2 from 'argon2';
 import { createHash } from 'node:crypto';
 import { Types } from 'mongoose';
+import { AuditService } from '../audit/audit.service';
 import { AppConfigService } from '../config/app-config.service';
 import { Session } from '../sessions/session.schema';
 import { UsersService } from '../users/users.service';
 import { AuthService } from './auth.service';
+import { BreachedPasswordService } from './breached-password.service';
+import { SigninLockoutService } from './signin-lockout.service';
 
 const sha256 = (value: string) => createHash('sha256').update(value).digest('hex');
 const DAY_MS = 24 * 60 * 60 * 1000;
@@ -41,6 +50,10 @@ describe('AuthService', () => {
   const sessionModel = { create: jest.fn(), findById: jest.fn(), findOneAndUpdate: jest.fn() };
   const jwtService = { signAsync: jest.fn().mockResolvedValue('access.jwt.token') };
   const config = { get: jest.fn((key: string) => CONFIG[key]) };
+  const audit = { record: jest.fn() };
+  const lockout = { lockedFor: jest.fn(), recordFailure: jest.fn(), clear: jest.fn() };
+  const breachedPasswords = { isBreached: jest.fn() };
+  const auditTypes = () => audit.record.mock.calls.map(([entry]) => entry.type);
 
   beforeAll(async () => {
     userDoc.passwordHash = await argon2.hash('Secr3t!pass');
@@ -49,6 +62,8 @@ describe('AuthService', () => {
   beforeEach(async () => {
     jest.clearAllMocks();
     sessionModel.create.mockResolvedValue({ id: sessionId.toString() });
+    lockout.lockedFor.mockResolvedValue(0);
+    breachedPasswords.isBreached.mockResolvedValue(false);
 
     const moduleRef = await Test.createTestingModule({
       providers: [
@@ -56,6 +71,9 @@ describe('AuthService', () => {
         { provide: UsersService, useValue: usersService },
         { provide: JwtService, useValue: jwtService },
         { provide: AppConfigService, useValue: config },
+        { provide: AuditService, useValue: audit },
+        { provide: SigninLockoutService, useValue: lockout },
+        { provide: BreachedPasswordService, useValue: breachedPasswords },
         { provide: getModelToken(Session.name), useValue: sessionModel },
       ],
     }).compile();
@@ -98,6 +116,34 @@ describe('AuthService', () => {
       expect(absoluteExpiresAt.getTime()).toBeGreaterThanOrEqual(before + 30 * DAY_MS);
     });
 
+    it('rejects a breached password as a field error, before creating anything', async () => {
+      breachedPasswords.isBreached.mockResolvedValue(true);
+
+      const error = await service
+        .signUp({ email: 'jane@example.com', name: 'Jane', password: 'P@ssw0rd123' }, {})
+        .catch((e: unknown) => e);
+
+      expect(error).toBeInstanceOf(BadRequestException);
+      expect((error as BadRequestException).getResponse()).toMatchObject({
+        errors: { password: [expect.stringContaining('data breach')] },
+      });
+      expect(usersService.create).not.toHaveBeenCalled();
+    });
+
+    it('records a sign-up audit event', async () => {
+      usersService.create.mockResolvedValue(userDoc);
+      await service.signUp(
+        { email: 'jane@example.com', name: 'Jane', password: 'Secr3t!pass' },
+        { ip: '203.0.113.7', userAgent: 'jest' },
+      );
+      expect(audit.record).toHaveBeenCalledWith({
+        type: 'user.signed_up',
+        userId: userDoc.id,
+        ip: '203.0.113.7',
+        userAgent: 'jest',
+      });
+    });
+
     it('propagates duplicate-email conflicts', async () => {
       usersService.create.mockRejectedValue(new ConflictException());
       await expect(
@@ -122,6 +168,54 @@ describe('AuthService', () => {
         service.signIn({ email: userDoc.email, password: 'Wr0ng!pass' }, {}),
       ).rejects.toThrow(new UnauthorizedException('Invalid email or password'));
       expect(sessionModel.create).not.toHaveBeenCalled();
+    });
+  });
+
+  describe('signIn: per-account lockout and audit', () => {
+    it('refuses a locked account with 429 without checking the password', async () => {
+      lockout.lockedFor.mockResolvedValue(600);
+
+      const error = await service
+        .signIn({ email: userDoc.email, password: 'Secr3t!pass' }, {})
+        .catch((e: unknown) => e);
+
+      expect(error).toBeInstanceOf(HttpException);
+      expect((error as HttpException).getStatus()).toBe(HttpStatus.TOO_MANY_REQUESTS);
+      expect((error as HttpException).message).toContain('Try again in 10 minutes');
+      expect(usersService.findByEmailWithPassword).not.toHaveBeenCalled();
+      expect(auditTypes()).toEqual(['signin.locked']);
+    });
+
+    it('counts a wrong password against the account and audits it', async () => {
+      usersService.findByEmailWithPassword.mockResolvedValue(userDoc);
+      await expect(
+        service.signIn({ email: userDoc.email, password: 'Wr0ng!pass' }, {}),
+      ).rejects.toBeInstanceOf(UnauthorizedException);
+      expect(lockout.recordFailure).toHaveBeenCalledWith(userDoc.email);
+      expect(audit.record).toHaveBeenCalledWith(
+        expect.objectContaining({
+          type: 'signin.failed',
+          userId: userDoc.id,
+          email: userDoc.email,
+        }),
+      );
+    });
+
+    it('counts unknown emails exactly like real ones (no account enumeration)', async () => {
+      usersService.findByEmailWithPassword.mockResolvedValue(null);
+      await expect(
+        service.signIn({ email: 'ghost@example.com', password: 'Wr0ng!pass' }, {}),
+      ).rejects.toBeInstanceOf(UnauthorizedException);
+      expect(lockout.recordFailure).toHaveBeenCalledWith('ghost@example.com');
+      expect(auditTypes()).toEqual(['signin.failed']);
+    });
+
+    it('clears the failure counter on success and audits it', async () => {
+      usersService.findByEmailWithPassword.mockResolvedValue(userDoc);
+      await service.signIn({ email: userDoc.email, password: 'Secr3t!pass' }, {});
+      expect(lockout.clear).toHaveBeenCalledWith(userDoc.email);
+      expect(lockout.recordFailure).not.toHaveBeenCalled();
+      expect(auditTypes()).toEqual(['signin.succeeded']);
     });
   });
 
@@ -245,6 +339,7 @@ describe('AuthService', () => {
         UnauthorizedException,
       );
       expect(session.deleteOne).toHaveBeenCalled();
+      expect(auditTypes()).toEqual(['session.reuse_detected']);
     });
 
     it.each([undefined, '', 'garbage', 'not-an-id.secret', 'a.b.c'])(
@@ -270,6 +365,8 @@ describe('AuthService', () => {
   describe('logout', () => {
     const secret = 'current-secret';
     const makeSession = (overrides: Record<string, unknown> = {}) => ({
+      id: sessionId.toString(),
+      userId,
       tokenHash: sha256(secret),
       deleteOne: jest.fn(),
       ...overrides,
@@ -280,8 +377,11 @@ describe('AuthService', () => {
     it('deletes the session for the current token', async () => {
       const session = makeSession();
       findReturning(session);
-      await service.logout(`${sessionId.toString()}.${secret}`);
+      await service.logout(`${sessionId.toString()}.${secret}`, {});
       expect(session.deleteOne).toHaveBeenCalled();
+      expect(audit.record).toHaveBeenCalledWith(
+        expect.objectContaining({ type: 'session.logged_out', userId: userId.toString() }),
+      );
     });
 
     it('deletes the session for a token rotated moments ago', async () => {
@@ -291,19 +391,19 @@ describe('AuthService', () => {
         rotatedAt: new Date(),
       });
       findReturning(session);
-      await service.logout(`${sessionId.toString()}.${secret}`);
+      await service.logout(`${sessionId.toString()}.${secret}`, {});
       expect(session.deleteOne).toHaveBeenCalled();
     });
 
     it('ignores a token that does not own the session', async () => {
       const session = makeSession();
       findReturning(session);
-      await service.logout(`${sessionId.toString()}.someone-else`);
+      await service.logout(`${sessionId.toString()}.someone-else`, {});
       expect(session.deleteOne).not.toHaveBeenCalled();
     });
 
     it('ignores malformed tokens', async () => {
-      await service.logout('garbage');
+      await service.logout('garbage', {});
       expect(sessionModel.findById).not.toHaveBeenCalled();
     });
   });

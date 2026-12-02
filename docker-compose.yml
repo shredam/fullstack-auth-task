@@ -1,5 +1,7 @@
-# Full stack: MongoDB + API + web (nginx). Run: docker compose up --build
-# Then open http://localhost:8080 (API docs: http://localhost:8080/api/docs)
+# Full stack: MongoDB + API + web (nginx).
+#   cp .env.example .env    # then set JWT_ACCESS_SECRET
+#   docker compose up --build
+# Then open http://localhost:8080. For HTTPS, see docker-compose.tls.yml.
 services:
   mongo:
     image: mongo:8
@@ -24,17 +26,22 @@ services:
       NODE_ENV: production
       PORT: 3000
       MONGODB_URI: mongodb://mongo:27017/auth-app
-      # Set a real secret in .env for anything beyond local evaluation.
-      JWT_ACCESS_SECRET: ${JWT_ACCESS_SECRET:-local-docker-only-secret-change-me-0123456789}
+      # Required, no default: a secret printed in this file would let anyone forge sessions.
+      JWT_ACCESS_SECRET: ${JWT_ACCESS_SECRET:?Set JWT_ACCESS_SECRET in .env (see .env.example)}
       CORS_ORIGIN: ${CORS_ORIGIN:-http://localhost:8080}
-      # Plain HTTP locally; set to true behind HTTPS.
+      # Plain HTTP locally; docker-compose.tls.yml turns it on.
       COOKIE_SECURE: ${COOKIE_SECURE:-false}
       # The API trusts X-Forwarded-For from one proxy hop (nginx) for rate limiting. That is only
       # safe while nginx is the sole way in, so the API port is NOT published to the host:
       # a direct client could otherwise send any X-Forwarded-For and dodge the rate limit.
-      TRUST_PROXY: 'true'
+      # Add one hop per extra proxy in front of nginx (e.g. a load balancer).
+      TRUST_PROXY: ${TRUST_PROXY:-1}
+      RATE_LIMIT_MAX: ${RATE_LIMIT_MAX:-10}
+      SIGNIN_LOCKOUT_MAX_FAILURES: ${SIGNIN_LOCKOUT_MAX_FAILURES:-10}
+      BREACHED_PASSWORD_CHECK: ${BREACHED_PASSWORD_CHECK:-true}
       LOG_LEVEL: ${LOG_LEVEL:-info}
-      SWAGGER_ENABLED: ${SWAGGER_ENABLED:-true}
+      # API docs are off in production unless enabled (.env.example enables them locally).
+      SWAGGER_ENABLED: ${SWAGGER_ENABLED:-false}
     expose:
       - '3000'
 

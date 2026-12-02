@@ -7,7 +7,8 @@ import { JwtAuthGuard } from './jwt-auth.guard';
 describe('JwtAuthGuard', () => {
   const sid = new Types.ObjectId().toString();
   const jwtService = { verifyAsync: jest.fn() };
-  const sessionModel = { exists: jest.fn() };
+  const userId = new Types.ObjectId();
+  const sessionModel = { findOne: jest.fn() };
   const guard = new JwtAuthGuard(
     jwtService as unknown as JwtService,
     sessionModel as unknown as Model<Session>,
@@ -17,10 +18,16 @@ describe('JwtAuthGuard', () => {
     ({
       switchToHttp: () => ({ getRequest: () => request }),
     }) as unknown as ExecutionContext;
-  const sessionExists = (exists: boolean) =>
-    sessionModel.exists.mockReturnValue({
-      exec: jest.fn().mockResolvedValue(exists ? { _id: sid } : null),
-    });
+  /** findOne(...).select(...).lean().exec() resolving to the session (or null). */
+  const sessionFound = (session: { userId: Types.ObjectId } | null) => {
+    const query = {
+      select: jest.fn().mockReturnThis(),
+      lean: jest.fn().mockReturnThis(),
+      exec: jest.fn().mockResolvedValue(session),
+    };
+    sessionModel.findOne.mockReturnValue(query);
+    return query;
+  };
 
   beforeEach(() => jest.clearAllMocks());
 
@@ -39,14 +46,14 @@ describe('JwtAuthGuard', () => {
   });
 
   it('rejects a valid token whose session was revoked (logout, reuse detection)', async () => {
-    jwtService.verifyAsync.mockResolvedValue({ sub: 'user-1', sid });
-    sessionExists(false);
+    jwtService.verifyAsync.mockResolvedValue({ sub: userId.toString(), sid });
+    sessionFound(null);
 
     await expect(
       guard.canActivate(contextFor({ cookies: { access_token: 'valid' } })),
     ).rejects.toThrow(new UnauthorizedException('Invalid or expired session'));
 
-    const [filter] = sessionModel.exists.mock.calls[0];
+    const [filter] = sessionModel.findOne.mock.calls[0];
     expect(filter._id).toBe(sid);
     expect(filter.expiresAt.$gt).toBeInstanceOf(Date);
   });
@@ -56,15 +63,25 @@ describe('JwtAuthGuard', () => {
     await expect(
       guard.canActivate(contextFor({ cookies: { access_token: 'valid' } })),
     ).rejects.toBeInstanceOf(UnauthorizedException);
-    expect(sessionModel.exists).not.toHaveBeenCalled();
+    expect(sessionModel.findOne).not.toHaveBeenCalled();
   });
 
-  it('attaches the user for a valid token with an active session', async () => {
-    jwtService.verifyAsync.mockResolvedValue({ sub: 'user-1', sid });
-    sessionExists(true);
+  it('rejects a token whose user does not own the session (forged sub)', async () => {
+    jwtService.verifyAsync.mockResolvedValue({ sub: new Types.ObjectId().toString(), sid });
+    sessionFound({ userId });
+
+    await expect(
+      guard.canActivate(contextFor({ cookies: { access_token: 'valid' } })),
+    ).rejects.toThrow(new UnauthorizedException('Invalid or expired session'));
+  });
+
+  it('attaches the user for a valid token with an active session it owns', async () => {
+    jwtService.verifyAsync.mockResolvedValue({ sub: userId.toString(), sid });
+    const query = sessionFound({ userId });
     const request: Record<string, unknown> = { cookies: { access_token: 'valid' } };
 
     await expect(guard.canActivate(contextFor(request))).resolves.toBe(true);
-    expect(request.user).toEqual({ userId: 'user-1', sessionId: sid });
+    expect(request.user).toEqual({ userId: userId.toString(), sessionId: sid });
+    expect(query.select).toHaveBeenCalledWith('userId');
   });
 });

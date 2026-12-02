@@ -1,6 +1,14 @@
 import type { PublicUser } from '@app/shared';
-import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import {
+  hashKey,
+  type QueryClient,
+  useMutation,
+  useQuery,
+  useQueryClient,
+} from '@tanstack/react-query';
+import { useEffect } from 'react';
 import { useLocation, useNavigate } from 'react-router';
+import { broadcastAuth, subscribeToAuth } from '@/lib/auth-channel';
 import { authApi } from './api';
 
 export const meQueryKey = ['auth', 'me'] as const;
@@ -10,8 +18,42 @@ export function useMe() {
   return useQuery({
     queryKey: meQueryKey,
     queryFn: ({ signal }) => authApi.me(signal),
-    staleTime: 5 * 60_000,
+    staleTime: 60_000,
+    // Re-check when the user comes back to the tab: the session may have ended meanwhile
+    // (expired, revoked from another device).
+    refetchOnWindowFocus: true,
   });
+}
+
+/**
+ * Marks the user as signed out and drops every other cached query (the previous user's data).
+ * The session query is updated in place rather than removed, so the mounted route guards see
+ * the change and redirect.
+ */
+function clearSession(queryClient: QueryClient) {
+  queryClient.setQueryData(meQueryKey, null);
+  queryClient.removeQueries({
+    predicate: (query) => query.queryHash !== hashKey(meQueryKey),
+  });
+}
+
+/**
+ * Keeps this tab in step with sign-in and sign-out in the app's other tabs.
+ * Mounted once, near the root of the app.
+ */
+export function useAuthSync() {
+  const queryClient = useQueryClient();
+  useEffect(
+    () =>
+      subscribeToAuth((message) => {
+        if (message.type === 'signed-out') {
+          clearSession(queryClient);
+        } else {
+          void queryClient.invalidateQueries({ queryKey: meQueryKey });
+        }
+      }),
+    [queryClient],
+  );
 }
 
 /**
@@ -21,7 +63,7 @@ export function useMe() {
 export function useRedirectTarget(): string {
   const { state } = useLocation();
   const from: unknown = (state as { from?: unknown } | null)?.from;
-  return typeof from === 'string' && from.startsWith('/') && !from.startsWith('//') ? from : '/';
+  return typeof from === 'string' && /^\/(?![/\\])/.test(from) ? from : '/';
 }
 
 function useOnAuthenticated() {
@@ -30,6 +72,7 @@ function useOnAuthenticated() {
   const target = useRedirectTarget();
   return (user: PublicUser) => {
     queryClient.setQueryData(meQueryKey, user);
+    broadcastAuth({ type: 'signed-in' });
     navigate(target, { replace: true });
   };
 }
@@ -55,8 +98,8 @@ export function useLogout() {
   return useMutation({
     mutationFn: authApi.logout,
     onSuccess: () => {
-      queryClient.clear();
-      queryClient.setQueryData(meQueryKey, null);
+      clearSession(queryClient);
+      broadcastAuth({ type: 'signed-out' });
       navigate('/signin', { replace: true });
     },
   });

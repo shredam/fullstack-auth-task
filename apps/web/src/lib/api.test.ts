@@ -30,9 +30,46 @@ describe('apiFetch', () => {
     expect(fetchMock).toHaveBeenCalledTimes(1);
   });
 
-  it('returns the original 401 when the refresh fails', async () => {
+  it('returns the original 401 when the refresh is rejected (signed out)', async () => {
     mockFetch(() => ({ status: 401, body: { message: 'Authentication required' } }));
     await expect(apiFetch('/users/me')).rejects.toMatchObject({ status: 401 });
+  });
+
+  it('reports a rate-limited refresh as such, not as a sign-out', async () => {
+    const fetchMock = mockFetch((url) =>
+      url.endsWith('/auth/refresh')
+        ? {
+            status: 429,
+            body: { message: 'Too many attempts. Please wait a moment and try again.' },
+          }
+        : { status: 401, body: { message: 'expired' } },
+    );
+    await expect(apiFetch('/users/me')).rejects.toMatchObject({
+      status: 429,
+      message: 'Too many attempts. Please wait a moment and try again.',
+    });
+    // No retry of the original request after a failed refresh.
+    expect(fetchMock.mock.calls.filter(([url]) => String(url).endsWith('/users/me'))).toHaveLength(
+      1,
+    );
+  });
+
+  it.each([
+    ['a server error', () => ({ status: 503 }), 503],
+    [
+      'a network failure',
+      () => {
+        throw new TypeError('Failed to fetch');
+      },
+      0,
+    ],
+  ])('reports a refresh that fails with %s as that failure', async (_case, refresh, status) => {
+    mockFetch((url) =>
+      url.endsWith('/auth/refresh') ? refresh() : { status: 401, body: { message: 'expired' } },
+    );
+    const error = await apiFetch('/users/me').catch((e: unknown) => e);
+    expect(error).toBeInstanceOf(ApiError);
+    expect((error as ApiError).status).toBe(status);
   });
 
   it('turns network failures into an ApiError with status 0', async () => {

@@ -10,7 +10,7 @@ const INVALID_SESSION = 'Invalid or expired session';
 
 /**
  * Protects routes by verifying the access token stored in the httpOnly cookie, and checking that
- * its session still exists, so logout and token-theft revocation take effect immediately instead
+ * its session still exists and belongs to the token's user, so logout and token-theft revocation take effect immediately instead
  * of when the access token expires.
  */
 @Injectable()
@@ -34,7 +34,7 @@ export class JwtAuthGuard implements CanActivate {
       throw new UnauthorizedException(INVALID_SESSION);
     }
 
-    if (!isValidObjectId(payload.sid) || !(await this.sessionIsActive(payload.sid))) {
+    if (!isValidObjectId(payload.sid) || !(await this.sessionBelongsTo(payload.sid, payload.sub))) {
       throw new UnauthorizedException(INVALID_SESSION);
     }
 
@@ -42,10 +42,16 @@ export class JwtAuthGuard implements CanActivate {
     return true;
   }
 
-  private async sessionIsActive(sessionId: string): Promise<boolean> {
+  /**
+   * The session must be live AND belong to the token's user: a token is never trusted to pair a
+   * user id with someone else's session.
+   */
+  private async sessionBelongsTo(sessionId: string, userId: string): Promise<boolean> {
     const session = await this.sessionModel
-      .exists({ _id: sessionId, expiresAt: { $gt: new Date() } })
+      .findOne({ _id: sessionId, expiresAt: { $gt: new Date() } })
+      .select('userId')
+      .lean()
       .exec();
-    return session !== null;
+    return session !== null && session.userId.toString() === userId;
   }
 }

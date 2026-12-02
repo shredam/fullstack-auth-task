@@ -17,7 +17,7 @@ describe('Rate limiting (e2e)', () => {
     let app: NestExpressApplication;
 
     beforeAll(async () => {
-      app = await createTestApp({ RATE_LIMIT_MAX: LIMIT, TRUST_PROXY: false });
+      app = await createTestApp({ RATE_LIMIT_MAX: LIMIT, TRUST_PROXY: 0 });
     });
     afterAll(() => app.close());
 
@@ -36,7 +36,7 @@ describe('Rate limiting (e2e)', () => {
     let app: NestExpressApplication;
 
     beforeAll(async () => {
-      app = await createTestApp({ RATE_LIMIT_MAX: LIMIT, TRUST_PROXY: true });
+      app = await createTestApp({ RATE_LIMIT_MAX: LIMIT, TRUST_PROXY: 1 });
     });
     afterAll(() => app.close());
 
