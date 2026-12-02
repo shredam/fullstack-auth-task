@@ -1,0 +1,53 @@
+import type { ApiErrorBody } from '@app/shared';
+import {
+  ArgumentsHost,
+  Catch,
+  ExceptionFilter,
+  HttpException,
+  HttpStatus,
+  Logger,
+} from '@nestjs/common';
+import type { Request, Response } from 'express';
+
+/**
+ * Converts every error into a consistent JSON body and makes sure
+ * internal details (stack traces, DB errors) never reach the client.
+ */
+@Catch()
+export class AllExceptionsFilter implements ExceptionFilter {
+  private readonly logger = new Logger(AllExceptionsFilter.name);
+
+  catch(exception: unknown, host: ArgumentsHost): void {
+    const ctx = host.switchToHttp();
+    const response = ctx.getResponse<Response>();
+    const request = ctx.getRequest<Request>();
+
+    const status =
+      exception instanceof HttpException ? exception.getStatus() : HttpStatus.INTERNAL_SERVER_ERROR;
+
+    const body: ApiErrorBody = {
+      statusCode: status,
+      message: 'Internal server error',
+      path: request.url,
+      timestamp: new Date().toISOString(),
+    };
+
+    if (exception instanceof HttpException) {
+      const res = exception.getResponse();
+      if (typeof res === 'string') {
+        body.message = res;
+      } else {
+        const { message, errors } = res as { message?: string | string[]; errors?: unknown };
+        body.message = Array.isArray(message) ? message.join(', ') : (message ?? exception.message);
+        if (errors && typeof errors === 'object') body.errors = errors as ApiErrorBody['errors'];
+      }
+    } else {
+      this.logger.error(
+        { err: exception, path: request.url, method: request.method },
+        'Unhandled exception',
+      );
+    }
+
+    response.status(status).json(body);
+  }
+}
