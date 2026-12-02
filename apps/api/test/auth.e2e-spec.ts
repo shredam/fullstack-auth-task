@@ -1,33 +1,22 @@
-import type { INestApplication } from '@nestjs/common';
+import { getModelToken } from '@nestjs/mongoose';
 import type { NestExpressApplication } from '@nestjs/platform-express';
-import { Test } from '@nestjs/testing';
+import type { Model } from 'mongoose';
 import request from 'supertest';
 import type TestAgent from 'supertest/lib/agent';
-import { AppModule } from '../src/app.module';
-import { configureApp } from '../src/app.setup';
+import { Session } from '../src/sessions/session.schema';
+import { cookiePair, createTestApp, findCookie } from './utils';
 
 const validUser = { email: 'Jane.Doe@Example.com', name: 'Jane Doe', password: 'Secr3t!pass' };
 
-function getCookies(res: request.Response): string[] {
-  const raw = res.headers['set-cookie'] as unknown;
-  return Array.isArray(raw) ? raw : raw ? [raw as string] : [];
-}
-
-function findCookie(res: request.Response, name: string): string | undefined {
-  return getCookies(res).find((c) => c.startsWith(`${name}=`));
-}
-
 describe('Auth (e2e)', () => {
-  let app: INestApplication;
+  let app: NestExpressApplication;
   let agent: TestAgent;
+  let sessions: Model<Session>;
 
   // MongoDB (in-memory) and env vars are prepared in test/global-setup.ts.
   beforeAll(async () => {
-    const moduleRef = await Test.createTestingModule({ imports: [AppModule] }).compile();
-    const nestApp = moduleRef.createNestApplication<NestExpressApplication>();
-    configureApp(nestApp);
-    await nestApp.init();
-    app = nestApp;
+    app = await createTestApp();
+    sessions = app.get<Model<Session>>(getModelToken(Session.name));
   });
 
   afterAll(async () => {
@@ -126,37 +115,118 @@ describe('Auth (e2e)', () => {
   describe('session lifecycle', () => {
     it('rotates refresh tokens and revokes the session when an old token is reused', async () => {
       const signIn = await agent.post('/api/auth/signin').send(validUser).expect(200);
-      const firstRefresh = findCookie(signIn, 'refresh_token')!.split(';')[0];
+      const firstRefresh = cookiePair(signIn, 'refresh_token');
 
       const rotated = await agent.post('/api/auth/refresh').expect(204);
-      const secondRefresh = findCookie(rotated, 'refresh_token')!.split(';')[0];
+      const secondRefresh = cookiePair(rotated, 'refresh_token');
       expect(secondRefresh).not.toBe(firstRefresh);
 
-      // Replaying the old token (e.g. stolen) revokes the whole session...
+      // Past the concurrent-refresh grace window, the old token can only be a stolen copy.
+      const sessionId = firstRefresh.split('=')[1].split('.')[0];
+      await sessions.updateOne({ _id: sessionId }, { rotatedAt: new Date(Date.now() - 60_000) });
+
+      // Replaying the old token revokes the whole session...
       await request(app.getHttpServer())
         .post('/api/auth/refresh')
         .set('Cookie', firstRefresh)
         .expect(401);
 
-      // ...so even the latest legitimate token stops working.
+      // ...so the latest legitimate refresh token and the access token stop working too.
       await request(app.getHttpServer())
         .post('/api/auth/refresh')
         .set('Cookie', secondRefresh)
         .expect(401);
+      await request(app.getHttpServer())
+        .get('/api/users/me')
+        .set('Cookie', cookiePair(rotated, 'access_token'))
+        .expect(401);
+    });
+
+    it('survives two tabs refreshing at the same time', async () => {
+      const signIn = await agent.post('/api/auth/signin').send(validUser).expect(200);
+      const refreshCookie = cookiePair(signIn, 'refresh_token');
+
+      const refreshFromTab = () =>
+        request(app.getHttpServer()).post('/api/auth/refresh').set('Cookie', refreshCookie);
+      const responses = await Promise.all([refreshFromTab(), refreshFromTab()]);
+
+      // Both succeed with a working access token...
+      for (const res of responses) {
+        expect(res.status).toBe(204);
+        await request(app.getHttpServer())
+          .get('/api/users/me')
+          .set('Cookie', cookiePair(res, 'access_token'))
+          .expect(200);
+      }
+
+      // ...exactly one rotates the refresh token, and the session stays usable.
+      const rotated = responses.filter((res) => findCookie(res, 'refresh_token'));
+      expect(rotated).toHaveLength(1);
+      await request(app.getHttpServer())
+        .post('/api/auth/refresh')
+        .set('Cookie', cookiePair(rotated[0], 'refresh_token'))
+        .expect(204);
+    });
+
+    it('never extends a session past its absolute expiry', async () => {
+      const signIn = await agent.post('/api/auth/signin').send(validUser).expect(200);
+      const sessionId = cookiePair(signIn, 'refresh_token').split('=')[1].split('.')[0];
+      const absoluteExpiresAt = new Date(Date.now() + 60 * 60 * 1000);
+      absoluteExpiresAt.setMilliseconds(0);
+      await sessions.updateOne({ _id: sessionId }, { absoluteExpiresAt });
+
+      const res = await agent.post('/api/auth/refresh').expect(204);
+
+      const expires = /Expires=([^;]+)/.exec(findCookie(res, 'refresh_token')!)![1];
+      expect(new Date(expires).getTime()).toBe(absoluteExpiresAt.getTime());
     });
 
     it('logout revokes the session and clears cookies', async () => {
       const signIn = await agent.post('/api/auth/signin').send(validUser).expect(200);
-      const refreshCookie = findCookie(signIn, 'refresh_token')!.split(';')[0];
+      const refreshCookie = cookiePair(signIn, 'refresh_token');
+      const accessCookie = cookiePair(signIn, 'access_token');
 
       const res = await agent.post('/api/auth/logout').expect(204);
       expect(findCookie(res, 'access_token')).toMatch(/Expires=Thu, 01 Jan 1970/);
 
       await agent.get('/api/users/me').expect(401);
+      // A copied access token stops working immediately, not when it expires.
+      await request(app.getHttpServer())
+        .get('/api/users/me')
+        .set('Cookie', accessCookie)
+        .expect(401);
       await request(app.getHttpServer())
         .post('/api/auth/refresh')
         .set('Cookie', refreshCookie)
         .expect(401);
+    });
+  });
+
+  describe('request body errors', () => {
+    it('answers an oversized JSON body with 413, not 500', async () => {
+      const res = await agent
+        .post('/api/auth/signin')
+        .set('Content-Type', 'application/json')
+        .send(JSON.stringify({ email: 'a'.repeat(20_000), password: 'x' }))
+        .expect(413);
+      expect(res.body).toMatchObject({ statusCode: 413, message: 'Request body is too large' });
+    });
+
+    it('answers an oversized form body with 413', async () => {
+      await agent
+        .post('/api/auth/signin')
+        .type('form')
+        .send(`email=${'a'.repeat(20_000)}`)
+        .expect(413);
+    });
+
+    it('answers malformed JSON with 400 and no parser internals', async () => {
+      const res = await agent
+        .post('/api/auth/signin')
+        .set('Content-Type', 'application/json')
+        .send('{bad')
+        .expect(400);
+      expect(res.body.message).toBe('Malformed JSON request body');
     });
   });
 

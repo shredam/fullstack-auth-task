@@ -6,10 +6,10 @@ import * as argon2 from 'argon2';
 import { createHash, randomBytes, timingSafeEqual } from 'node:crypto';
 import { isValidObjectId, Model } from 'mongoose';
 import { AppConfigService } from '../config/app-config.service';
+import { Session, SessionDocument } from '../sessions/session.schema';
 import { UserDocument } from '../users/schemas/user.schema';
 import { UsersService } from '../users/users.service';
 import { AccessTokenPayload, IssuedTokens } from './auth.types';
-import { Session } from './schemas/session.schema';
 
 export interface ClientMeta {
   userAgent?: string;
@@ -68,40 +68,38 @@ export class AuthService {
   }
 
   /**
-   * Rotates the refresh token. If a token that was already rotated is presented again
-   * (a sign of theft), the whole session is revoked.
+   * Rotates the refresh token.
+   *
+   * - The rotation is an atomic compare-and-swap on the stored hash, so two concurrent requests
+   *   can never both rotate the same token.
+   * - A request that presents the token rotated out moments ago (a second tab refreshing at the
+   *   same time) gets a new access token only: the browser shares cookies, so it already holds
+   *   the newer refresh token.
+   * - Any other old token is treated as theft and the whole session is revoked.
    */
   async refresh(rawRefreshToken: string | undefined, meta: ClientMeta): Promise<IssuedTokens> {
     const parsed = this.parseRefreshToken(rawRefreshToken);
     if (!parsed) throw new UnauthorizedException(INVALID_SESSION);
 
-    const session = await this.sessionModel.findById(parsed.sessionId).exec();
-    if (!session || session.expiresAt.getTime() <= Date.now()) {
-      throw new UnauthorizedException(INVALID_SESSION);
+    let session = await this.findActiveSession(parsed.sessionId);
+
+    if (this.hashMatches(parsed.secret, session.tokenHash)) {
+      const rotated = await this.rotate(session, meta);
+      if (rotated) return rotated;
+      // Another request rotated this token between our read and our write.
+      session = await this.findActiveSession(parsed.sessionId);
     }
 
-    if (!this.hashMatches(parsed.secret, session.tokenHash)) {
-      await session.deleteOne();
-      this.logger.warn(
-        { userId: session.userId.toString(), sessionId: session.id },
-        'Refresh token reuse detected, session revoked',
-      );
-      throw new UnauthorizedException(INVALID_SESSION);
+    if (this.isWithinReuseGrace(session, parsed.secret)) {
+      return { accessToken: await this.signAccessToken(session.userId.toString(), session.id) };
     }
 
-    const secret = this.generateSecret();
-    session.tokenHash = this.hash(secret);
-    session.expiresAt = this.refreshExpiry();
-    session.userAgent = meta.userAgent;
-    session.ip = meta.ip;
-    await session.save();
-
-    return this.buildTokens(
-      session.userId.toString(),
-      session.id as string,
-      secret,
-      session.expiresAt,
+    await session.deleteOne();
+    this.logger.warn(
+      { userId: session.userId.toString(), sessionId: session.id },
+      'Refresh token reuse detected, session revoked',
     );
+    throw new UnauthorizedException(INVALID_SESSION);
   }
 
   async logout(rawRefreshToken: string | undefined): Promise<void> {
@@ -109,18 +107,25 @@ export class AuthService {
     if (!parsed) return;
 
     const session = await this.sessionModel.findById(parsed.sessionId).exec();
-    if (session && this.hashMatches(parsed.secret, session.tokenHash)) {
-      await session.deleteOne();
-    }
+    if (!session) return;
+
+    const ownsSession =
+      this.hashMatches(parsed.secret, session.tokenHash) ||
+      this.isWithinReuseGrace(session, parsed.secret);
+    if (ownsSession) await session.deleteOne();
   }
 
   private async startSession(user: UserDocument, meta: ClientMeta): Promise<AuthResult> {
     const secret = this.generateSecret();
-    const expiresAt = this.refreshExpiry();
+    const absoluteExpiresAt = new Date(
+      Date.now() + this.config.get('SESSION_MAX_LIFETIME_DAYS') * DAY_MS,
+    );
+    const expiresAt = this.slidingExpiry(absoluteExpiresAt);
     const session = await this.sessionModel.create({
       userId: user._id,
       tokenHash: this.hash(secret),
       expiresAt,
+      absoluteExpiresAt,
       userAgent: meta.userAgent,
       ip: meta.ip,
     });
@@ -131,19 +136,71 @@ export class AuthService {
     };
   }
 
+  /** Returns the new tokens, or null when a concurrent request already rotated this token. */
+  private async rotate(session: SessionDocument, meta: ClientMeta): Promise<IssuedTokens | null> {
+    const secret = this.generateSecret();
+    const absoluteExpiresAt =
+      session.absoluteExpiresAt ??
+      new Date(session.createdAt.getTime() + this.config.get('SESSION_MAX_LIFETIME_DAYS') * DAY_MS);
+    const expiresAt = this.slidingExpiry(absoluteExpiresAt);
+
+    const updated = await this.sessionModel
+      .findOneAndUpdate(
+        // Matching on the hash we read makes this a compare-and-swap.
+        { _id: session._id, tokenHash: session.tokenHash },
+        {
+          $set: {
+            tokenHash: this.hash(secret),
+            previousTokenHash: session.tokenHash,
+            rotatedAt: new Date(),
+            expiresAt,
+            absoluteExpiresAt,
+            userAgent: meta.userAgent,
+            ip: meta.ip,
+          },
+        },
+        { new: true },
+      )
+      .exec();
+    if (!updated) return null;
+
+    return this.buildTokens(session.userId.toString(), session.id as string, secret, expiresAt);
+  }
+
+  private async findActiveSession(sessionId: string): Promise<SessionDocument> {
+    const session = await this.sessionModel.findById(sessionId).exec();
+    if (!session || session.expiresAt.getTime() <= Date.now()) {
+      throw new UnauthorizedException(INVALID_SESSION);
+    }
+    return session;
+  }
+
+  private isWithinReuseGrace(session: SessionDocument, secret: string): boolean {
+    const graceMs = this.config.get('REFRESH_TOKEN_REUSE_GRACE_SECONDS') * 1000;
+    return (
+      !!session.previousTokenHash &&
+      !!session.rotatedAt &&
+      Date.now() - session.rotatedAt.getTime() <= graceMs &&
+      this.hashMatches(secret, session.previousTokenHash)
+    );
+  }
+
   private async buildTokens(
     userId: string,
     sessionId: string,
     secret: string,
     refreshTokenExpiresAt: Date,
   ): Promise<IssuedTokens> {
-    const payload: AccessTokenPayload = { sub: userId, sid: sessionId };
     return {
-      accessToken: await this.jwtService.signAsync(payload),
+      accessToken: await this.signAccessToken(userId, sessionId),
       // Opaque token: "<sessionId>.<random secret>". Only a hash of the secret is stored.
-      refreshToken: `${sessionId}.${secret}`,
-      refreshTokenExpiresAt,
+      refresh: { token: `${sessionId}.${secret}`, expiresAt: refreshTokenExpiresAt },
     };
+  }
+
+  private signAccessToken(userId: string, sessionId: string): Promise<string> {
+    const payload: AccessTokenPayload = { sub: userId, sid: sessionId };
+    return this.jwtService.signAsync(payload);
   }
 
   private parseRefreshToken(token: string | undefined) {
@@ -153,8 +210,10 @@ export class AuthService {
     return { sessionId, secret };
   }
 
-  private refreshExpiry(): Date {
-    return new Date(Date.now() + this.config.get('REFRESH_TOKEN_TTL_DAYS') * DAY_MS);
+  /** Now + refresh TTL, capped at the session's absolute expiry. */
+  private slidingExpiry(absoluteExpiresAt: Date): Date {
+    const sliding = Date.now() + this.config.get('REFRESH_TOKEN_TTL_DAYS') * DAY_MS;
+    return new Date(Math.min(sliding, absoluteExpiresAt.getTime()));
   }
 
   private generateSecret(): string {

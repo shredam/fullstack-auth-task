@@ -22,10 +22,12 @@ export class AuthCookiesService {
       path: '/',
       maxAge: this.config.get('JWT_ACCESS_TTL_SECONDS') * 1000,
     });
-    res.cookie(REFRESH_TOKEN_COOKIE, tokens.refreshToken, {
+    // Left untouched when only the access token was re-issued (the browser has the newer one).
+    if (!tokens.refresh) return;
+    res.cookie(REFRESH_TOKEN_COOKIE, tokens.refresh.token, {
       ...this.baseOptions(),
       path: REFRESH_TOKEN_COOKIE_PATH,
-      expires: tokens.refreshTokenExpiresAt,
+      expires: tokens.refresh.expiresAt,
     });
   }
 

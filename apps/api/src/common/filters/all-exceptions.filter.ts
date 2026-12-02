@@ -8,6 +8,7 @@ import {
   Logger,
 } from '@nestjs/common';
 import type { Request, Response } from 'express';
+import { isBodyParserError } from '../middleware/body-parser-errors.middleware';
 
 /**
  * Converts every error into a consistent JSON body and makes sure
@@ -23,7 +24,11 @@ export class AllExceptionsFilter implements ExceptionFilter {
     const request = ctx.getRequest<Request>();
 
     const status =
-      exception instanceof HttpException ? exception.getStatus() : HttpStatus.INTERNAL_SERVER_ERROR;
+      exception instanceof HttpException
+        ? exception.getStatus()
+        : isBodyParserError(exception)
+          ? exception.status
+          : HttpStatus.INTERNAL_SERVER_ERROR;
 
     const body: ApiErrorBody = {
       statusCode: status,
@@ -32,7 +37,10 @@ export class AllExceptionsFilter implements ExceptionFilter {
       timestamp: new Date().toISOString(),
     };
 
-    if (exception instanceof HttpException) {
+    if (isBodyParserError(exception)) {
+      // Client error from a body parser that bypassed bodyParserErrorHandler: no internals, no stack.
+      body.message = 'Invalid request body';
+    } else if (exception instanceof HttpException) {
       const res = exception.getResponse();
       if (typeof res === 'string') {
         body.message = res;

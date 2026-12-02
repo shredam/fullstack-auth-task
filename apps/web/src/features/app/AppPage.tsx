@@ -1,4 +1,5 @@
 import { Logo } from '@/components/Logo';
+import { Alert } from '@/components/ui/Alert';
 import { Button } from '@/components/ui/Button';
 import { useLogout, useMe } from '../auth/hooks';
 
@@ -27,6 +28,14 @@ export function AppPage() {
         <span className="rounded-full bg-indigo-100 px-3 py-1 text-xs font-semibold text-indigo-700">
           Signed in{user ? ` as ${user.email}` : ''}
         </span>
+        {logout.isError && (
+          <div className="mt-6 w-full max-w-md">
+            <Alert>
+              We couldn&apos;t sign you out. Check your connection and try again. You are still
+              signed in on this device.
+            </Alert>
+          </div>
+        )}
         <h1 className="mt-6 text-4xl font-bold tracking-tight text-slate-900 sm:text-5xl">
           Welcome to the application.
         </h1>

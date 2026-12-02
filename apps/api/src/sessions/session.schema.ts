@@ -14,14 +14,32 @@ export class Session {
   @Prop({ required: true })
   tokenHash: string;
 
+  /**
+   * Hash of the token that was rotated out most recently, and when. A request that presents it
+   * shortly after rotation is a concurrent refresh (e.g. a second tab), not a stolen token.
+   */
+  @Prop()
+  previousTokenHash?: string;
+
+  @Prop()
+  rotatedAt?: Date;
+
+  /** Sliding expiry: pushed forward on every refresh, but never past `absoluteExpiresAt`. */
   @Prop({ required: true, expires: 0 })
   expiresAt: Date;
+
+  /** Hard limit on the session's lifetime, however active it is. */
+  @Prop()
+  absoluteExpiresAt?: Date;
 
   @Prop()
   userAgent?: string;
 
   @Prop()
   ip?: string;
+
+  createdAt: Date;
+  updatedAt: Date;
 }
 
 export type SessionDocument = HydratedDocument<Session>;

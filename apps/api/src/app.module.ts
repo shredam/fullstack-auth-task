@@ -58,6 +58,8 @@ import { UsersModule } from './users/users.module';
         throttlers: [
           { ttl: config.get('RATE_LIMIT_TTL_SECONDS') * 1000, limit: config.get('RATE_LIMIT_MAX') },
         ],
+        // Shown to users as is (the default is "ThrottlerException: Too Many Requests").
+        errorMessage: 'Too many attempts. Please wait a moment and try again.',
       }),
     }),
     UsersModule,

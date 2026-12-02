@@ -16,6 +16,9 @@ export interface AuthenticatedUser {
 
 export interface IssuedTokens {
   accessToken: string;
-  refreshToken: string;
-  refreshTokenExpiresAt: Date;
+  /**
+   * The new refresh token. Absent when only the access token was re-issued: a concurrent refresh
+   * inside the reuse grace window, where the browser already holds the newer refresh cookie.
+   */
+  refresh?: { token: string; expiresAt: Date };
 }
